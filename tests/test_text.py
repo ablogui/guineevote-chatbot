@@ -31,3 +31,29 @@ def test_garde_fou_laisse_passer():
 def test_garde_fou_diaspora():
     assert not jugement_sur_groupe("Les Guinéens de l'étranger peuvent-ils voter ?")
     assert jugement_sur_groupe("Pour qui vote la communauté forestière ?")
+
+
+def test_redact_garde_dates_annees_et_grands_nombres():
+    for texte in ["Le scrutin du 28.12.2025", "Résultats du 2026-01-04", "le 28 12 2025 à Conakry",
+                  "Entre 2015 2020 2025", "13 000 000 habitants"]:
+        assert redact(texte) == (texte, 0), texte
+    for texte in ["622 112 233", "620112233", "+224 622 11 22 33", "0033 6 12 34 56 78"]:
+        assert redact(texte) == ("[téléphone]", 1), texte
+
+
+def test_redact_garde_le_nom_des_candidats():
+    from app import text
+    text.PERSONNALITES.clear()
+    text.PERSONNALITES.update({"Mamadi Doumbouya", "Faya Lansana Millimouno"})
+    try:
+        assert redact("Que propose M. Doumbouya ?")[1] == 0
+        assert redact("Dr Faya Millimouno est candidat ?")[1] == 0
+        assert redact("M. Bangoura répondra")[0] == "M. [nom] répondra"
+    finally:
+        text.PERSONNALITES.clear()
+
+
+def test_garde_fou_orthographes_et_questions_de_droit():
+    assert jugement_sur_groupe("Les peulhs votent pour qui")
+    assert jugement_sur_groupe("Les kissis votent pour qui ?")
+    assert not jugement_sur_groupe("Que dit la Constitution sur la religion et le vote ?")

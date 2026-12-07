@@ -221,6 +221,11 @@ class Database:
         with self.pool.connection() as c:
             return c.execute("UPDATE exchanges SET feedback = %s WHERE id = %s", (value, exchange_id)).rowcount == 1
 
+    def personnalites(self) -> list[str]:
+        """Noms des candidats indexés : personnalités publiques, à ne pas masquer comme des données personnelles."""
+        with self.pool.connection() as c:
+            return [r["title"] for r in c.execute("SELECT DISTINCT title FROM chunks WHERE source_type = 'candidat'")]
+
     def count_today(self) -> int:
         """Appels au modèle depuis minuit (les réponses servies par le cache ne comptent pas)."""
         with self.pool.connection() as c:

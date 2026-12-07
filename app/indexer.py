@@ -14,8 +14,22 @@ class Indexer:
     def __init__(self, db: Database, embedder: Embedder, sources: Sources):
         self.db, self.embedder, self.sources = db, embedder, sources
 
-    def indexer(self, src: dict) -> int:
+    @staticmethod
+    def extraits(src: dict) -> list[str]:
+        """Chaque extrait garde son contexte : un morceau détaché d'un long contenu ne dit plus de quoi, ni de qui, il
+        parle. Les `segments` (entête, texte) d'une source sont découpés à part, l'entête répétée sur chaque morceau ;
+        sinon les morceaux qui suivent le premier sont précédés du titre."""
+        if src.get("segments"):
+            chunks = []
+            for entete, texte in src["segments"]:
+                chunks += [f"{entete}\n{c}" for c in chunk_text(texte, size=max(300, 900 - len(entete)))]
+            return chunks
         chunks = chunk_text(src["text"])
+        titre = (src.get("title") or "").strip()
+        return [c if i == 0 or not titre else f"{titre} (suite)\n{c}" for i, c in enumerate(chunks)]
+
+    def indexer(self, src: dict) -> int:
+        chunks = self.extraits(src)
         if not chunks:
             self.db.delete_source(src["source_id"])
             return 0

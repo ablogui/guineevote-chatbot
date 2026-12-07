@@ -244,7 +244,7 @@ def test_renvois_gpt_oss():
 
 def test_citation_hors_bornes_ignoree():
     texte, sources = cited_sources("Fait [7] et [1].", HITS)
-    assert texte == "Fait  et [1]." and len(sources) == 1
+    assert texte == "Fait et [1]." and len(sources) == 1
 
 
 def test_attente_annoncee_par_groq():
@@ -284,3 +284,19 @@ def test_systeme_donne_la_date_du_jour():
     from app.rag import systeme
     texte = systeme(date(2026, 12, 7))
     assert "Nous sommes le 7 décembre 2026" in texte and "parle au passé" in texte
+
+
+def test_renvois_plages_et_espaces():
+    texte, sources = cited_sources("Voir [1-3] et [ 2 ].", HITS, "https://guineevote.org")
+    assert texte == "Voir [1][2][3] et [2]." and len(sources) == 3
+    assert cited_sources("Voir [0] et [99].", HITS)[0] == "Voir et."
+
+
+def test_nom_de_candidat_garde_dans_la_question():
+    class BaseAvecCandidats(Base):
+        def personnalites(self):
+            return ["Mamadi Doumbouya"]
+
+    modele = Modele(["Il propose des hôpitaux [1]."])
+    assistant(BaseAvecCandidats(HITS), modele).ask("Que propose M. Doumbouya pour la santé ?")
+    assert modele.appels[0]["messages"][-1]["content"] == "Que propose M. Doumbouya pour la santé ?"

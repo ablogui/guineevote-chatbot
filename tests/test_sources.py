@@ -23,3 +23,14 @@ def test_contexte_officiel_decoupe_en_sources():
     resultats = next(s for s in sources if "resultats" in s["source_id"])
     assert "86,72 %" in resultats["text"] and resultats["url"] == "https://www.dge.gov.gn/"
     assert list(_officiel(ident="contexte-de-l-election-presidentielle-2025"))
+
+
+def test_extraits_gardent_leur_contexte():
+    from app.indexer import Indexer
+    long_texte = "\n\n".join(f"Mesure {i} : " + "détail " * 120 for i in range(4))
+    src = {"title": "Emploi", "text": long_texte,
+           "segments": [("Position de Jean Exemple (PEX) sur « Emploi » :", long_texte)]}
+    morceaux = Indexer.extraits(src)
+    assert len(morceaux) > 1 and all(m.startswith("Position de Jean Exemple (PEX)") for m in morceaux)
+    morceaux = Indexer.extraits({"title": "Article", "text": long_texte})
+    assert not morceaux[0].startswith("Article") and all(m.startswith("Article (suite)") for m in morceaux[1:])

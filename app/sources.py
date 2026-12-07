@@ -104,10 +104,15 @@ def _propositions(c, ident=None) -> Iterator[dict]:
             corps += "\n\nPositions des candidats :\n" + "\n".join(
                 f"- {p['full_name']}" + (f" ({p['party_acronym']})" if p["party_acronym"] else "")
                 + f" : {strip_html(p['position'])}" for p in positions if p["position"])
+        sujet = f"« {r['title'].strip()} » (thème : {r['theme']})"
+        segments = [(f"Proposition (comparateur des programmes) : {sujet}", strip_html(r["description"]))]
+        segments += [(f"Position de {p['full_name']}" + (f" ({p['party_acronym']})" if p["party_acronym"] else "")
+                      + f" sur {sujet} :", strip_html(p["position"])) for p in positions if p["position"]]
         yield {"source_id": f"proposition:{r['id']}", "source_type": "proposition", "title": r["title"],
                "url": f"/comparateur/theme/{r['theme_slug']}/proposition/{r['id']}",
                "text": assembler([("Proposition (comparateur des programmes)", r["title"]), ("Thème", r["theme"])],
-                                 corps)}
+                                 corps),
+               "segments": [(e, t) for e, t in segments if t.strip()]}
 
 
 def _fact_checks(c, ident=None) -> Iterator[dict]:
