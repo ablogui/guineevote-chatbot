@@ -6,7 +6,8 @@ chatbot PHP (ConversationService::buildSystemPrompt). Toute modification doit ê
 
 ## Élection présidentielle 2025 : calendrier et organisation
 
-Date du scrutin : dimanche 28 décembre 2025.
+Date du scrutin : dimanche 28 décembre 2025. Le scrutin a eu lieu à cette date ; les résultats définitifs ont été
+proclamés le 4 janvier 2026.
 Campagne électorale : du vendredi 28 novembre 2025 à minuit au jeudi 25 décembre 2025 à 23 h 59.
 Organisme officiel chargé des élections : la Direction générale des élections (DGE), site officiel www.dge.gov.gn.
 La CENI n'existe plus en Guinée : la source officielle est la DGE.

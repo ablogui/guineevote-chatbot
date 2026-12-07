@@ -276,3 +276,11 @@ def test_secours_sans_extrait_nettement_proche_refuse():
     r = Assistant(R(), base, Vecteurs(), Modele(panne=True), Structure(), Laravel()).ask("Qui a gagné la CAN ?")
     # Modèle injoignable : on ne prétend pas que l'information manque
     assert r["refused"] == "indisponible" and r["provider"] == "secours" and r["answer"] == MESSAGES["indisponible"]
+
+
+def test_systeme_donne_la_date_du_jour():
+    from datetime import date
+
+    from app.rag import systeme
+    texte = systeme(date(2026, 12, 7))
+    assert "Nous sommes le 7 décembre 2026" in texte and "parle au passé" in texte

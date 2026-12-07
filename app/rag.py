@@ -3,6 +3,7 @@ signalement, question à l'équipe) -> réponse sourcée. Sans modèle : les pas
 
 import re
 import time
+from datetime import date
 
 from .config import Settings
 from .db import Database
@@ -44,6 +45,22 @@ SYSTEM = (
     f"- Si les outils ne permettent pas de répondre à une question factuelle, réponds exactement : {NOT_FOUND}\n"
     "- Ne demande jamais de données personnelles (nom, téléphone, adresse) : le signalement n'en a pas besoin."
 )
+
+MOIS = ("janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre", "novembre",
+        "décembre")
+
+
+def systeme(jour: date | None = None) -> str:
+    """Prompt système avec la date du jour : sans elle, le modèle présente comme à venir un scrutin déjà passé."""
+    jour = jour or date.today()
+    return (
+        f"{SYSTEM}\n"
+        f"- Nous sommes le {jour.day} {MOIS[jour.month - 1]} {jour.year}. Situe chaque date des extraits par rapport à "
+        "aujourd'hui : ce qui est avant cette date a déjà eu lieu (parle au passé), ce qui est après est à venir. Si "
+        "l'usager demande les prochaines élections et que tu ne trouves aucune date future, rappelle la dernière "
+        "élection tenue et dis qu'aucune nouvelle date n'est annoncée pour le moment."
+    )
+
 
 HISTORIQUE = 3      # échanges précédents pris en compte
 TOURS_MAX = 4       # appels au modèle par question (outils compris)
@@ -141,7 +158,7 @@ class Assistant:
 
     def agent(self, question: str, tours: list[tuple[str, str]], o: Outils) -> tuple[str, str]:
         """Boucle du modèle : il appelle des outils jusqu'à pouvoir répondre (TOURS_MAX appels au plus)."""
-        messages = [{"role": "system", "content": SYSTEM}]
+        messages = [{"role": "system", "content": systeme()}]
         for q, r in tours:
             messages += [{"role": "user", "content": q}, {"role": "assistant", "content": r or "…"}]
         messages.append({"role": "user", "content": question})

@@ -193,14 +193,17 @@ class Database:
     def cache_get(self, key: str) -> dict | None:
         with self.pool.connection() as c:
             return c.execute(
-                "UPDATE qa_cache SET hits = hits + 1 WHERE question = %s RETURNING answer, sources", (key,),
+                # 24 h au plus : une réponse datée (« le scrutin aura lieu… ») ne doit pas survivre à l'événement.
+                "UPDATE qa_cache SET hits = hits + 1 WHERE question = %s AND created_at > now() - interval '1 day' "
+                "RETURNING answer, sources", (key,),
             ).fetchone()
 
     def cache_put(self, key: str, answer: str, sources: list[dict]) -> None:
         with self.pool.connection() as c:
             c.execute(
                 """INSERT INTO qa_cache (question, answer, sources) VALUES (%s, %s, %s)
-                   ON CONFLICT (question) DO UPDATE SET answer = EXCLUDED.answer, sources = EXCLUDED.sources""",
+                   ON CONFLICT (question) DO UPDATE SET answer = EXCLUDED.answer, sources = EXCLUDED.sources,
+                                                      created_at = now()""",
                 (key, answer, json.dumps(sources)),
             )
 
