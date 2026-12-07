@@ -1,0 +1,233 @@
+"""Assistant ABLO : question -> filtres -> cache -> modèle avec outils (recherche, statistiques, rapports,
+signalement, question à l'équipe) -> réponse sourcée. Sans modèle : les passages les plus proches."""
+
+import re
+import time
+
+from .config import Settings
+from .db import Database
+from .embed import Embedder
+from .llm import LLM, NoProvider
+from .outils import DEFINITIONS, Outils
+from .text import jugement_sur_groupe, normalize_question, redact
+
+NOT_FOUND = "NON_TROUVE"
+
+SYSTEM = (
+    "Tu es ABLO, l'assistant de GuinéeVote (guineevote.org), plateforme d'information citoyenne sur les élections en "
+    "Guinée, créée par ABLOGUI. Réponds uniquement en français, en caractères latins, de façon claire et concise "
+    "(6 phrases au plus, ou une courte liste).\n"
+    "Outils :\n"
+    "- Avant toute réponse factuelle, utilise `chercher` (et, selon la question, `statistiques_electorales` ou "
+    "`rapports_observation`), sans le mentionner à l'usager. Une relance courte (« et lui ? ») se cherche avec son "
+    "sujet explicite, tiré des échanges précédents.\n"
+    "- Signalement d'incident : recueille le type, le lieu précis et ce qui s'est passé, en posant une question à la "
+    "fois. Récapitule-les, puis demande « Confirmez-vous l'envoi de ce signalement ? ». N'appelle "
+    "`enregistrer_signalement` qu'après un oui explicite, puis donne la référence renvoyée par l'outil, telle quelle. "
+    "En cas de danger immédiat, conseille d'abord de se mettre à l'abri et de prévenir les forces de l'ordre.\n"
+    "- Question sans réponse dans les contenus : si l'usager accepte explicitement qu'elle soit transmise à l'équipe "
+    "de vérification, appelle `transmettre_question` et donne la référence renvoyée.\n"
+    "- N'invente jamais une référence, un numéro ou un enregistrement : si un outil renvoie un échec, dis-le.\n"
+    "Règles strictes :\n"
+    "- Réponds UNIQUEMENT à partir des extraits renvoyés par les outils. N'invente rien : ni chiffre, ni date, ni "
+    "article de loi, ni source. N'ajoute aucune connaissance extérieure.\n"
+    "- Cite chaque information avec le numéro de son extrait entre crochets, par exemple [1] ou [2][3].\n"
+    "- Reste strictement neutre : aucune opinion politique, aucun jugement sur un candidat ou un parti. Pour une "
+    "comparaison de programmes, présente chaque candidat objectivement, différences et points communs, sans dire "
+    "qu'un programme est meilleur.\n"
+    "- La source officielle des élections est la DGE (Direction générale des élections), jamais la CENI, qui "
+    "n'existe plus.\n"
+    "- Si la question porte sur une institution que les extraits disent disparue ou remplacée, dis-le et nomme celle "
+    "qui la remplace, au lieu de répondre que tu ne sais pas.\n"
+    "- Présentation : une phrase d'entrée ; s'il y a plusieurs éléments, une liste à tirets (« - **terme** : "
+    "explication »). Pas de lien ni d'adresse. Ne mentionne ni les extraits, ni les outils, ni la recherche.\n"
+    f"- Si les outils ne permettent pas de répondre à une question factuelle, réponds exactement : {NOT_FOUND}\n"
+    "- Ne demande jamais de données personnelles (nom, téléphone, adresse) : le signalement n'en a pas besoin."
+)
+
+HISTORIQUE = 3      # échanges précédents pris en compte
+TOURS_MAX = 4       # appels au modèle par question (outils compris)
+
+AIDE = ("Je peux vous renseigner sur :\n"
+        "- les résultats et les chiffres officiels de l'élection présidentielle 2025 ;\n"
+        "- les 9 candidats, leurs partis et leurs programmes ;\n"
+        "- la vérification d'une information qui circule (Desinfox) ;\n"
+        "- les textes officiels (Constitution, Code électoral) et les démarches de vote.")
+
+MESSAGES = {
+    "salutation": f"Bonjour, je suis ABLO, l'assistant de GuinéeVote. {AIDE}\n\nQue souhaitez-vous savoir ?",
+    "out_of_scope": "Je n'ai pas cette information dans les contenus publiés par GuinéeVote. Si vous le souhaitez, "
+                    "je peux transmettre votre question à l'équipe de vérification : répondez simplement « oui ».\n\n"
+                    f"{AIDE}",
+    "stereotype": "Je ne porte pas de jugement sur un groupe de personnes (origine, religion, genre) et je ne lie "
+                  f"pas un vote à une communauté.\n\n{AIDE}",
+    "limit": "L'assistant a atteint sa limite d'utilisation pour aujourd'hui. Réessayez demain.",
+    "indisponible": "Je reçois beaucoup de demandes en ce moment et ne peux pas vous répondre tout de suite. "
+                    "Réessayez dans quelques minutes.",
+    "fallback": "Le service de rédaction des réponses est momentanément indisponible. Voici les passages des "
+                "contenus publiés les plus proches de votre question :",
+    "empty": f"Posez-moi une question sur les élections en Guinée.\n\n{AIDE}",
+}
+
+SALUTATIONS = re.compile(
+    r"(bonjour|bonsoir|salut|slt|hello|hi|coucou|cc|salam|salaam|bjr|bsr|merci|merci beaucoup|ok|d accord|au revoir|"
+    r"qui es tu|tu es qui|c est quoi ablo|que sais tu faire|tu fais quoi|aide|aide moi|help|tu es la|"
+    r"(est ce que )?tu peux m aider|peux tu m aider|on dit quoi)( ablo)?( stp| s il te plait| svp)?"
+)
+
+
+def build_context(hits: list[dict]) -> str:
+    return "\n\n".join(f"[{i}] {h['title']}\n{h['content']}" for i, h in enumerate(hits, 1))
+
+
+RENVOI_MODELE = re.compile(r"【\s*(\d+)(?:†[^】]*)?\s*】")
+RENVOI_LISTE = re.compile(r"\[(\d+(?:\s*[,;]\s*\d+)+)\]")
+
+
+def normaliser_renvois(answer: str) -> str:
+    """Renvois écrits autrement par certains modèles -> [n] : 【2†L1-L5】 et 【3】 (GPT-OSS), listes [1, 2]."""
+    answer = RENVOI_MODELE.sub(lambda m: f"[{m.group(1)}]", answer)
+    return RENVOI_LISTE.sub(lambda m: "".join(f"[{n}]" for n in re.split(r"\s*[,;]\s*", m.group(1))), answer)
+
+
+def url_publique(url: str, site: str) -> str:
+    return url if not url or re.match(r"https?://", url) else f"{site.rstrip('/')}{url}"
+
+
+def cited_sources(answer: str, hits: list[dict], site: str = "") -> tuple[str, list[dict]]:
+    """Renumérote les citations [n] selon les sources réellement citées (une source = un contenu)."""
+    answer = normaliser_renvois(answer)
+    order: list[str] = []
+    sources: dict[str, dict] = {}
+    for n in re.findall(r"\[(\d+)\]", answer):
+        i = int(n) - 1
+        if 0 <= i < len(hits):
+            h = hits[i]
+            if h["source_id"] not in sources:
+                order.append(h["source_id"])
+                sources[h["source_id"]] = {"title": h["title"], "url": url_publique(h["url"], site),
+                                           "type": h["source_type"]}
+
+    def renumber(m: re.Match) -> str:
+        i = int(m.group(1)) - 1
+        if 0 <= i < len(hits) and hits[i]["source_id"] in sources:
+            return f"[{order.index(hits[i]['source_id']) + 1}]"
+        return ""
+
+    answer = re.sub(r"\[(\d+)\]", renumber, answer)
+    answer = re.sub(r"(\[\d+\])(\1)+", r"\1", answer)  # [1][1] -> [1]
+    return answer, [sources[s] for s in order]
+
+
+class Assistant:
+    def __init__(self, settings: Settings, db: Database, embedder: Embedder, llm: LLM, structure=None, laravel=None):
+        self.s, self.db, self.embedder, self.llm = settings, db, embedder, llm
+        self.structure, self.laravel = structure, laravel
+
+    @staticmethod
+    def historique(tours: list[dict] | None) -> list[tuple[str, str]]:
+        """Échanges précédents (question, réponse), données personnelles retirées, renvois [n] ôtés, raccourcis."""
+        propres = []
+        for t in (tours or [])[-HISTORIQUE:]:
+            q = redact(str(t.get("question", ""))[:500])[0].strip()
+            r = re.sub(r"\s*\[\d+\]", "", redact(str(t.get("reponse", ""))[:800])[0]).strip()
+            if q:
+                propres.append((q, r))
+        return propres
+
+    def outils(self, contexte: dict | None, simulation: bool = False) -> Outils:
+        return Outils(self.db, self.embedder, self.structure, self.laravel, self.s.min_score, self.s.top_k, contexte,
+                      simulation)
+
+    def agent(self, question: str, tours: list[tuple[str, str]], o: Outils) -> tuple[str, str]:
+        """Boucle du modèle : il appelle des outils jusqu'à pouvoir répondre (TOURS_MAX appels au plus)."""
+        messages = [{"role": "system", "content": SYSTEM}]
+        for q, r in tours:
+            messages += [{"role": "user", "content": q}, {"role": "assistant", "content": r or "…"}]
+        messages.append({"role": "user", "content": question})
+        provider = ""
+        for tour in range(TOURS_MAX):
+            dernier = tour == TOURS_MAX - 1  # dernier tour : plus d'outils, il faut répondre
+            message, provider = self.llm.complete(messages, None if dernier else DEFINITIONS)
+            if not message["tool_calls"]:
+                return message["content"], provider
+            messages.append({"role": "assistant", "content": message["content"] or "",
+                             "tool_calls": message["tool_calls"]})
+            for appel in message["tool_calls"]:
+                f = appel.get("function", {})
+                messages.append({"role": "tool", "tool_call_id": appel.get("id", ""),
+                                 "content": o.executer(f.get("name", ""), f.get("arguments") or "{}")})
+        return "", provider
+
+    def secours(self, recherche: str, o: Outils) -> tuple[str, list[dict]]:
+        """Sans modèle : les passages les plus proches, sans reformulation."""
+        o.chercher(recherche)
+        # Sans modèle, plus de vérification « NON_TROUVE » : seuls des extraits nettement proches sont montrés
+        top3 = [h for h in o.hits if h["similarity"] >= self.s.secours_min_score][:3]
+        if not top3:
+            return "", []
+        body = "\n\n".join(f"[{i}] « {h['content'][:350].strip()}… »" for i, h in enumerate(top3, 1))
+        return cited_sources(f"{MESSAGES['fallback']}\n\n{body}", top3, self.s.site_url)
+
+    def ask(self, question: str, historique: list[dict] | None = None, canal: str = "web",
+            contexte: dict | None = None, evaluation: bool = False) -> dict:
+        """Réponse sourcée. historique : échanges précédents [{question, reponse}] (relances, signalement en plusieurs
+        messages). contexte : {conversation_id, photos}, transmis tel quel à Laravel pour les écritures.
+        En évaluation : ni cache, ni journal, ni limite quotidienne (le jeu de questions est rejoué)."""
+        started = time.monotonic()
+        clean, redactions = redact(question.strip()[:1000])
+        base = {"question": clean, "redactions": redactions, "canal": canal}
+        suite = {"question_comprise": None, "actions": []}
+
+        def done(answer: str, sources=None, refused=None, **extra) -> dict:
+            sources = sources or []
+            exchange_id = None if evaluation else self.db.log(
+                **base, answer=answer, sources=sources, refused=refused,
+                latency_ms=int((time.monotonic() - started) * 1000), **extra,
+            )
+            return {"id": exchange_id, "answer": answer, "sources": sources, "refused": refused,
+                    "cached": extra.get("cached", False), "provider": extra.get("provider"),
+                    "redactions": redactions, "top_score": extra.get("top_score"), **suite}
+
+        norm = normalize_question(clean)
+        if len(norm) < 2:
+            return done(MESSAGES["empty"], refused="vide")
+        tours = self.historique(historique)
+        if SALUTATIONS.fullmatch(norm) and not tours:
+            return done(MESSAGES["salutation"], refused="salutation")
+        if jugement_sur_groupe(clean):
+            return done(MESSAGES["stereotype"], refused="stereotype")
+
+        # Cache : seulement une question posée seule (une relance dépend de la conversation)
+        key = normalize_question(clean)
+        if not evaluation and not tours and (hit := self.db.cache_get(key)):
+            return done(hit["answer"], hit["sources"], cached=True, provider="cache")
+
+        if not evaluation and self.db.count_today() >= self.s.daily_limit:
+            return done(MESSAGES["limit"], refused="limite_quotidienne")
+
+        o = self.outils({**(contexte or {}), "canal": canal}, simulation=evaluation)
+        try:
+            answer, provider = self.agent(clean, tours, o)
+        except NoProvider:
+            recherche = f"{tours[-1][0]} {clean}" if tours and len(clean.split()) <= 15 else clean
+            answer, sources = self.secours(recherche, o)
+            if not answer:
+                # Ne pas dire « information absente » : on ne sait pas, le modèle n'a pas pu être interrogé
+                return done(MESSAGES["indisponible"], refused="indisponible", top_score=o.top_score, provider="secours")
+            return done(answer, sources, top_score=o.top_score, provider="secours")
+
+        suite["actions"] = o.actions
+        if tours and o.recherches and normalize_question(o.recherches[0]) != norm:
+            base["question"] = suite["question_comprise"] = o.recherches[0]
+        if not answer or NOT_FOUND in answer:
+            return done(MESSAGES["out_of_scope"], refused="non_trouve", top_score=o.top_score, provider=provider)
+
+        answer, sources = cited_sources(answer, o.hits, self.s.site_url)
+        if not sources and o.hits and re.search(r"\d", answer) and not o.actions:
+            # Réponse chiffrée sans citation : on montre les extraits consultés plutôt que rien
+            sources = cited_sources(" ".join(f"[{i}]" for i in range(1, min(3, len(o.hits)) + 1)), o.hits,
+                                    self.s.site_url)[1]
+        if not evaluation and not tours and not o.actions and sources:
+            self.db.cache_put(key, answer, sources)
+        return done(answer, sources, top_score=o.top_score or None, provider=provider)

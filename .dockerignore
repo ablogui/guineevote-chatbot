@@ -1,0 +1,10 @@
+# Seuls pyproject.toml et app/ entrent dans l'image (Dockerfile) : le reste ne doit même pas partir au démon
+.env
+.venv/
+models/
+tests/
+evaluation/
+deploy/
+**/__pycache__/
+.pytest_cache/
+*.egg-info/
