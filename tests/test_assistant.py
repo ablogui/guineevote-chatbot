@@ -300,3 +300,16 @@ def test_nom_de_candidat_garde_dans_la_question():
     modele = Modele(["Il propose des hôpitaux [1]."])
     assistant(BaseAvecCandidats(HITS), modele).ask("Que propose M. Doumbouya pour la santé ?")
     assert modele.appels[0]["messages"][-1]["content"] == "Que propose M. Doumbouya pour la santé ?"
+
+
+def test_hors_sujet_sans_recherche_redemande():
+    modele = Modele(["HORS_SUJET", [appel("chercher", requete="Baldé emploi")], "Il propose 300 000 emplois [1]."])
+    r = assistant(Base(HITS), modele).ask("Que propose Baldé pour l'emploi ?")
+    assert r["refused"] is None and "300 000" in r["answer"]
+    assert "n'écris pas HORS_SUJET" in modele.appels[1]["messages"][0]["content"]
+
+
+def test_vrai_hors_sujet_apres_recherche():
+    modele = Modele([[appel("chercher", requete="président Sénégal")], "HORS_SUJET"])
+    r = assistant(Base([]), modele).ask("Qui est le président du Sénégal ?")
+    assert r["refused"] == "hors_perimetre" and len(modele.appels) == 2
