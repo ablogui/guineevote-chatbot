@@ -57,7 +57,7 @@ uv venv -p 3.12 && uv pip install -e ".[dev,local]"
 cp .env.example .env          # IA_TOKEN, DATABASE_URL, LLM_URL, LLM_KEY, LLM_MODEL…
 .venv/bin/pytest
 .venv/bin/python -m app.reindex
-.venv/bin/uvicorn app.main:app --port 8093
+.venv/bin/uvicorn app.main:app --port 8000
 ```
 
 Prérequis : PostgreSQL avec les extensions `vector` et `unaccent`. Le modèle d'embeddings (~2,2 Go) est téléchargé au
@@ -86,9 +86,10 @@ Motifs de refus (`refused`) : `vide`, `salutation`, `stereotype`, `limite_quotid
 
 ## Évaluation
 
-`evaluation/` contient le jeu de 60 questions (dont 24 posées telles quelles par de vrais usagers, anonymes) avec le
-comportement attendu, l'outil de notation (`noter.py`), le calibrage du seuil (`calibrer.py`) et l'analyse de la
-comparaison avec l'ancien moteur (`ANALYSE.md`) : 35 bonnes réponses sur 37 contre 27 sur 37.
+`evaluation/` contient le jeu de questions de test (dont des questions posées telles quelles par de vrais usagers,
+anonymes) avec le comportement attendu, l'outil de notation (`noter.py`) et le calibrage du seuil de pertinence
+(`calibrer.py`). Les réponses rejouées se placent dans `evaluation/resultats/` ; `noter.py` en tire
+`evaluation/rapport.md`. Ces fichiers ne sont pas versionnés.
 
 ## Licence
 
